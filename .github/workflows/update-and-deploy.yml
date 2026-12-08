@@ -1,0 +1,79 @@
+name: Daily Update & Deploy TW Top 200 Screener
+
+on:
+  schedule:
+    # Mon-Fri 16:05 Taipei time (08:05 UTC) after TWSE post-market & T86 institutional data publish
+    - cron: '5 8 * * 1-5'
+    # Mon-Fri 18:30 Taipei time (10:30 UTC) backup run for late MOPS revenue / T86 updates
+    - cron: '30 10 * * 1-5'
+  push:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'pages-update'
+  cancel-in-progress: false
+
+jobs:
+  update-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch latest real TWSE / MOPS / FinMind data (Top 200)
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: python3 scripts/fetch_twse_data.py
+
+      - name: Commit updated data & cache back to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data data_cache
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(data): daily auto-update TW Top 200 real market data [skip ci]"
+            git push
+          else
+            echo "No data changes to commit."
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies & build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: update-and-build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
